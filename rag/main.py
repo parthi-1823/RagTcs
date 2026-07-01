@@ -20,6 +20,7 @@ from retriever_dense import DenseRetriever
 from retriever_bm25 import BM25Retriever
 from retriever_hybrid import HybridRetriever
 from reranker import CohereReRanker
+from query_expansion import QueryExpansionService
 from qa_chain import QAChain
 from models import QAResponse
 
@@ -72,10 +73,12 @@ class RAGPipeline:
             bm25_retriever=self.bm25_retriever
         )
         self.reranker = CohereReRanker()
+        self.query_expansion_service = QueryExpansionService()
         self.qa_chain = QAChain(
             embedding_service=self.embedding_service,
             hybrid_retriever=self.hybrid_retriever,
-            reranker=self.reranker
+            reranker=self.reranker,
+            query_expansion_service=self.query_expansion_service
         )
         
         logger.info("RAGPipeline initialized")
@@ -106,7 +109,8 @@ class RAGPipeline:
         question: str,
         top_k: Optional[int] = None,
         threshold: Optional[float] = None,
-        fusion_type: Optional[str] = None
+        fusion_type: Optional[str] = None,
+        use_query_expansion: bool = True
     ) -> QAResponse:
         """
         Process a query and return an answer.
@@ -116,6 +120,7 @@ class RAGPipeline:
             top_k: Number of results to retrieve
             threshold: Minimum score threshold
             fusion_type: Type of fusion ("weighted" or "rrf")
+            use_query_expansion: Whether to use query expansion (HyDE + Multi-Query)
             
         Returns:
             QAResponse with answer, citations, and confidence
@@ -126,7 +131,8 @@ class RAGPipeline:
             query=question,
             top_k=top_k,
             threshold=threshold,
-            fusion_type=fusion_type
+            fusion_type=fusion_type,
+            use_query_expansion=use_query_expansion
         )
         
         return response

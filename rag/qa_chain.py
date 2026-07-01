@@ -12,11 +12,13 @@ from openai import AsyncOpenAI
 from config import settings
 from models import (
     Chunk, SearchResult, Citation, QAResponse, RetrievalMetrics,
-    QARequest, HybridSearchResponse
+    QARequest, HybridSearchResponse, QueryExpansionResult
 )
 from retriever_hybrid import HybridRetriever
 from reranker import CohereReRanker
 from embeddings import EmbeddingService
+from query_expansion import QueryExpansionService
+from utils.deduplication import ResultDeduplicator
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,7 @@ class QAChain:
         embedding_service: EmbeddingService,
         hybrid_retriever: HybridRetriever,
         reranker: CohereReRanker,
+        query_expansion_service: Optional[QueryExpansionService] = None,
         llm_model: Optional[str] = None
     ):
         """
@@ -55,6 +58,7 @@ class QAChain:
             embedding_service: EmbeddingService instance
             hybrid_retriever: HybridRetriever instance
             reranker: CohereReRanker instance
+            query_expansion_service: QueryExpansionService instance (creates default if not provided)
             llm_model: LLM model name (uses settings if not provided)
             
         Raises:
@@ -63,6 +67,7 @@ class QAChain:
         self.embedding_service = embedding_service
         self.hybrid_retriever = hybrid_retriever
         self.reranker = reranker
+        self.query_expansion_service = query_expansion_service or QueryExpansionService()
         
         # LLM configuration
         self.llm_model = llm_model or settings.LLM_MODEL
@@ -280,7 +285,8 @@ Answer:"""
         top_k: Optional[int] = None,
         threshold: Optional[float] = None,
         fusion_type: Optional[str] = None,
-        stream: bool = False
+        stream: bool = False,
+        use_query_expansion: bool = True
     ) -> QAResponse:
         """
         Answer a question using the complete RAG pipeline.
@@ -291,6 +297,7 @@ Answer:"""
             threshold: Minimum score threshold (uses settings if not provided)
             fusion_type: Type of fusion (uses settings if not provided)
             stream: Whether to stream the response (not used in non-streaming mode)
+            use_query_expansion: Whether to use query expansion (HyDE + Multi-Query)
             
         Returns:
             QAResponse with answer, citations, and confidence
@@ -310,19 +317,52 @@ Answer:"""
         fusion_type = fusion_type or settings.FUSION_TYPE
         
         try:
-            # Step 1: Generate query embedding
-            logger.info(f"Processing query: {query[:100]}...")
-            retrieval_start = time.time()
-            query_embedding = await self.embedding_service.embed_query(query)
+            # Step 1: Query Expansion (if enabled)
+            expansion_start = time.time()
+            expansion_result = None
+            all_queries = [query]
             
-            # Step 2: Hybrid search
-            search_results, metrics = await self.hybrid_retriever.search(
-                query=query,
-                query_embedding=query_embedding,
-                top_k=top_k,
-                threshold=threshold,
-                fusion_type=fusion_type
-            )
+            if use_query_expansion:
+                logger.info("Performing query expansion...")
+                expansion_result = await self.query_expansion_service.expand_query(
+                    query=query,
+                    use_hyde=settings.USE_HYDE,
+                    use_multi_query=settings.USE_MULTI_QUERY,
+                    num_multi_queries=settings.NUM_MULTI_QUERIES
+                )
+                all_queries = expansion_result.all_queries
+                logger.info(f"Query expansion generated {len(all_queries)} queries")
+            
+            expansion_time = time.time() - expansion_start
+            
+            # Step 2: Generate embeddings for all queries and retrieve
+            logger.info(f"Processing {len(all_queries)} queries...")
+            retrieval_start = time.time()
+            
+            # Retrieve for each query
+            all_results = []
+            for q in all_queries:
+                # Generate embedding for this query
+                query_embedding = await self.embedding_service.embed_query(q)
+                
+                # Hybrid search
+                search_results, metrics = await self.hybrid_retriever.search(
+                    query=q,
+                    query_embedding=query_embedding,
+                    top_k=top_k * 5,  # Retrieve more for deduplication
+                    threshold=threshold,
+                    fusion_type=fusion_type
+                )
+                
+                all_results.extend(search_results)
+            
+            # Deduplicate and merge results from all queries
+            logger.info(f"Deduplicating {len(all_results)} results from {len(all_queries)} queries...")
+            deduplicated_results = ResultDeduplicator.merge_and_deduplicate([all_results])
+            
+            # Apply threshold and take top_k
+            filtered_results = [r for r in deduplicated_results if r.score >= threshold]
+            search_results = filtered_results[:top_k]
             
             retrieval_time = time.time() - retrieval_start
             

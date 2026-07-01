@@ -1490,6 +1490,389 @@ def mock_embedding_service():
 
 ---
 
+## Query Expansion
+
+### HyDE (Hypothetical Document Embeddings)
+
+**Purpose**: Bridge the vocabulary gap between user queries and document corpus.
+
+**Implementation**:
+
+```python
+class QueryExpansionService:
+    async def generate_hyde_query(self, query: str) -> str:
+        """
+        Generate a hypothetical answer to the query.
+        
+        HyDE works by:
+        1. Generating a plausible answer using LLM
+        2. Converting the answer to an embedding
+        3. Using this embedding for retrieval
+        4. The hypothetical answer acts as a "bridge" between query and document vocabulary
+        """
+        prompt = f"""Generate a detailed, factual hypothetical answer to the following question.
+        The answer should be written as if it were extracted from a banking/insurance document.
+        
+        Question: {query}
+        
+        Hypothetical Answer (write 2-3 sentences):"""
+        
+        response = await self.client.chat.completions.create(
+            model=self.model,
+            messages=[...],
+            temperature=0.7,
+            max_tokens=200
+        )
+        
+        return response.choices[0].message.content.strip()
+```
+
+**Why HyDE Works**:
+
+```python
+# Problem: Query-Document Vocabulary Mismatch
+# Query: "loan eligibility"
+# Document: "qualification criteria for lending"
+
+# HyDE Solution:
+# 1. Generate hypothetical answer: "Loan eligibility includes age requirements, 
+#    income verification, and credit score minimums..."
+# 2. Embed hypothetical answer (contains document-like vocabulary)
+# 3. Retrieve using this embedding
+# 4. Better matches with actual documents
+```
+
+### Multi-Query Retrieval
+
+**Purpose**: Improve recall by retrieving documents for multiple query formulations.
+
+**Implementation**:
+
+```python
+async def generate_multi_queries(self, query: str, num_queries: int = 3) -> List[str]:
+    """
+    Generate multiple alternate formulations of the query.
+    
+    Multi-query retrieval:
+    1. Generates different ways to ask the same question
+    2. Retrieves documents for each variant
+    3. Merges and deduplicates results
+    4. Improves recall by covering different query perspectives
+    """
+    prompt = f"""Generate {num_queries} different ways to ask the following question.
+    Each alternate question should capture the same intent but use different wording.
+    
+    Original Question: {query}
+    
+    Alternate Questions (one per line, no numbering):"""
+    
+    response = await self.client.chat.completions.create(
+        model=self.model,
+        messages=[...],
+        temperature=0.7,
+        max_tokens=300
+    )
+    
+    # Parse response
+    content = response.choices[0].message.content.strip()
+    alternate_queries = [line.strip() for line in content.split('\n') if line.strip()]
+    
+    return alternate_queries[:num_queries]
+```
+
+**Example**:
+
+```python
+# Original Query: "What are loan eligibility rules?"
+
+# Generated Multi-Queries:
+# 1. "What qualifies a person for a loan?"
+# 2. "Loan approval requirements"
+# 3. "Eligibility criteria for loans"
+
+# Retrieve for all 4 queries (original + 3 multi-queries)
+# Merge and deduplicate results
+# Better coverage of relevant documents
+```
+
+### Query Expansion Pipeline
+
+```python
+async def expand_query(
+    self,
+    query: str,
+    use_hyde: bool = True,
+    use_multi_query: bool = True,
+    num_multi_queries: int = 3
+) -> Dict[str, Any]:
+    """
+    Expand query using HyDE and/or Multi-Query strategies.
+    
+    Returns:
+        Dictionary containing:
+        - original_query: Original query
+        - hyde_query: HyDE query (if use_hyde=True)
+        - multi_queries: List of alternate queries (if use_multi_query=True)
+        - all_queries: List of all queries for retrieval
+    """
+    result = {
+        "original_query": query,
+        "hyde_query": None,
+        "multi_queries": [],
+        "all_queries": [query]
+    }
+    
+    # Generate HyDE query
+    if use_hyde:
+        hyde_query = await self.generate_hyde_query(query)
+        result["hyde_query"] = hyde_query
+        result["all_queries"].append(hyde_query)
+    
+    # Generate multi-queries
+    if use_multi_query:
+        multi_queries = await self.generate_multi_queries(query, num_multi_queries)
+        result["multi_queries"] = multi_queries
+        result["all_queries"].extend(multi_queries)
+    
+    return result
+```
+
+## Result Deduplication
+
+### Purpose
+
+When using query expansion (HyDE + Multi-Query), the same chunks may be retrieved multiple times with different scores. The deduplication utility:
+
+1. Merges results from all queries
+2. Deduplicates by chunk_id
+3. Keeps the highest score for each chunk
+4. Sorts by final score
+
+### Implementation
+
+```python
+class ResultDeduplicator:
+    @staticmethod
+    def deduplicate_results(results: List[SearchResult]) -> List[SearchResult]:
+        """
+        Deduplicate search results by chunk_id, keeping the highest score.
+        """
+        # Use dictionary to keep highest score for each chunk_id
+        best_results: Dict[str, SearchResult] = {}
+        
+        for result in results:
+            chunk_id = result.chunk_id
+            
+            if chunk_id not in best_results:
+                best_results[chunk_id] = result
+            else:
+                # Duplicate - keep the one with higher score
+                existing = best_results[chunk_id]
+                if result.score > existing.score:
+                    best_results[chunk_id] = result
+        
+        # Convert back to list and sort by score descending
+        deduplicated = list(best_results.values())
+        deduplicated.sort(key=lambda x: x.score, reverse=True)
+        
+        return deduplicated
+    
+    @staticmethod
+    def merge_and_deduplicate(
+        result_lists: List[List[SearchResult]]
+    ) -> List[SearchResult]:
+        """
+        Merge multiple result lists and deduplicate.
+        """
+        # Flatten all results
+        all_results = []
+        for results in result_lists:
+            all_results.extend(results)
+        
+        # Deduplicate
+        return ResultDeduplicator.deduplicate_results(all_results)
+```
+
+### Usage in QA Chain
+
+```python
+# Retrieve for each expanded query
+all_results = []
+for q in all_queries:
+    query_embedding = await self.embedding_service.embed_query(q)
+    search_results, metrics = await self.hybrid_retriever.search(
+        query=q,
+        query_embedding=query_embedding,
+        top_k=top_k * 5  # Retrieve more for deduplication
+    )
+    all_results.extend(search_results)
+
+# Deduplicate and merge results from all queries
+deduplicated_results = ResultDeduplicator.merge_and_deduplicate([all_results])
+
+# Apply threshold and take top_k
+filtered_results = [r for r in deduplicated_results if r.score >= threshold]
+search_results = filtered_results[:top_k]
+```
+
+## Updated Pipeline Flow
+
+```
+User Query
+      ↓
+Query Expansion
+      ↓
+├─ HyDE Generation (hypothetical answer)
+      ↓
+├─ Multi-Query Generation (3 alternate queries)
+      ↓
+All Queries: [original, hyde, query1, query2, query3]
+      ↓
+Generate Embeddings for All Queries (Parallel)
+      ↓
+Hybrid Search for Each Query
+      ↓
+Merge All Results
+      ↓
+Deduplicate (Keep Highest Score per Chunk)
+      ↓
+Threshold Filtering (≥ 0.7)
+      ↓
+Top-K Selection (Top 3)
+      ↓
+Cohere ReRank
+      ↓
+Top 3 Results
+      ↓
+GPT-4o Generation
+      ↓
+Answer + Citations + Confidence
+```
+
+## Configuration
+
+### Query Expansion Settings
+
+```python
+# config.py
+
+# Query Expansion Configuration
+USE_HYDE: bool = True
+USE_MULTI_QUERY: bool = True
+NUM_MULTI_QUERIES: int = 3
+HYDE_TEMPERATURE: float = 0.7
+MULTI_QUERY_TEMPERATURE: float = 0.7
+```
+
+### Runtime Configuration
+
+```python
+from config import update_config
+
+# Disable query expansion
+update_config(
+    USE_HYDE=False,
+    USE_MULTI_QUERY=False
+)
+
+# Adjust number of multi-queries
+update_config(
+    NUM_MULTI_QUERIES=5
+)
+```
+
+## Performance Considerations
+
+### Query Expansion Overhead
+
+```python
+# Query expansion adds:
+# - HyDE: ~1-2s (1 LLM call)
+# - Multi-Query: ~1-2s (1 LLM call)
+# - Total expansion time: ~2-4s
+
+# But improves retrieval quality:
+# - Better recall (more relevant documents)
+# - Better precision (better ranked documents)
+# - Net improvement in answer quality
+```
+
+### Optimization Strategies
+
+```python
+# 1. Parallel embedding generation
+embeddings = await asyncio.gather(*[
+    embedding_service.embed_query(q) for q in all_queries
+])
+
+# 2. Parallel retrieval
+search_tasks = [
+    hybrid_retriever.search(query=q, query_embedding=emb, top_k=15)
+    for q, emb in zip(all_queries, embeddings)
+]
+results = await asyncio.gather(*search_tasks)
+
+# 3. Efficient deduplication
+deduplicated = ResultDeduplicator.merge_and_deduplicate(results)
+```
+
+## Testing
+
+### Query Expansion Tests
+
+```python
+@pytest.mark.asyncio
+async def test_expand_query_with_hyde_and_multi_query():
+    """Test query expansion with both HyDE and Multi-Query."""
+    # Mock OpenAI client
+    mock_client = AsyncMock()
+    
+    # Mock responses
+    hyde_response = Mock()
+    hyde_response.choices = [Mock(message=Mock(content="Hypothetical answer..."))]
+    
+    multi_query_response = Mock()
+    multi_query_response.choices = [Mock(message=Mock(content="Query 1\nQuery 2\nQuery 3"))]
+    
+    mock_client.chat.completions.create.side_effect = [
+        hyde_response, 
+        multi_query_response
+    ]
+    
+    # Test expansion
+    service = QueryExpansionService(api_key="test-key")
+    service.client = mock_client
+    
+    result = await service.expand_query(
+        query="What are loan eligibility rules?",
+        use_hyde=True,
+        use_multi_query=True,
+        num_multi_queries=3
+    )
+    
+    # Assertions
+    assert result["hyde_query"] is not None
+    assert len(result["multi_queries"]) == 3
+    assert len(result["all_queries"]) == 5
+```
+
+### Deduplication Tests
+
+```python
+@pytest.mark.asyncio
+async def test_deduplicate_results():
+    """Test deduplication keeps highest score."""
+    results = [
+        SearchResult(chunk_id="chunk_1", score=0.9, ...),
+        SearchResult(chunk_id="chunk_1", score=0.7, ...),  # Duplicate
+    ]
+    
+    deduplicated = ResultDeduplicator.deduplicate_results(results)
+    
+    assert len(deduplicated) == 1
+    assert deduplicated[0].score == 0.9  # Keeps highest
+```
+
 ## Summary
 
 This technical documentation covers:
@@ -1501,6 +1884,8 @@ This technical documentation covers:
 5. **Data Models**: Pydantic v2 for type safety and validation
 6. **Error Handling**: Comprehensive error handling with retries
 7. **Performance**: Batch processing, connection pooling, caching
-8. **Testing**: Unit and integration test strategies
+8. **Query Expansion**: HyDE and Multi-Query for improved retrieval
+9. **Result Deduplication**: Merge and deduplicate results from multiple queries
+10. **Testing**: Unit and integration test strategies
 
 The implementation follows Python best practices and modern async patterns for building production-ready RAG systems.

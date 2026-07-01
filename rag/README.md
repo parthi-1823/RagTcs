@@ -9,11 +9,15 @@ A production-ready Python implementation of an Advanced RAG (Retrieval-Augmented
 - **Dual Retrieval Strategies**:
   - FAISS with cosine similarity for semantic search
   - BM25 for keyword-based search
+- **Query Expansion**:
+  - **HyDE (Hypothetical Document Embeddings)**: Generates hypothetical answers to bridge vocabulary gaps
+  - **Multi-Query Retrieval**: Generates multiple query formulations for improved recall
 - **Score Normalization**: Min-Max normalization for fair fusion
 - **Multiple Fusion Strategies**:
   - Weighted Fusion (default)
   - Reciprocal Rank Fusion (RRF)
-- **Cohere Re-ranking**: Improves result quality with cross-encoder models
+- **Result Deduplication**: Merges and deduplicates results from multiple queries
+- **Cohere Re-ranking**: Improves result quality with cross-encoder models (cohere-rerank-v3.5)
 - **GPT-4o Integration**: Generates accurate, cited answers
 - **Streaming Support**: Real-time token streaming for responses
 - **Confidence Scoring**: Calculates reliability of answers

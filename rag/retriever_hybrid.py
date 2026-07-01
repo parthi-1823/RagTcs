@@ -14,6 +14,7 @@ from models import SearchResult, RetrievalMetrics
 from retriever_dense import DenseRetriever
 from retriever_bm25 import BM25Retriever
 from utils.normalization import ScoreNormalizer
+from utils.deduplication import ResultDeduplicator
 
 logger = logging.getLogger(__name__)
 

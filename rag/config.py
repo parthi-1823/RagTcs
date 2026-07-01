@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     LOG_FORMAT: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     
+    # Query Expansion Configuration
+    USE_HYDE: bool = True
+    USE_MULTI_QUERY: bool = True
+    NUM_MULTI_QUERIES: int = 3
+    HYDE_TEMPERATURE: float = 0.7
+    MULTI_QUERY_TEMPERATURE: float = 0.7
+    
     # Performance Configuration
     REQUEST_TIMEOUT: int = 60
     MAX_RETRIES: int = 3

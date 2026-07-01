@@ -207,6 +207,26 @@ class QARequest(BaseModel):
     stream: bool = Field(False, description="Whether to stream the response")
 
 
+class QueryExpansionResult(BaseModel):
+    """
+    Result of query expansion.
+    
+    Attributes:
+        original_query: Original user query
+        hyde_query: Generated HyDE query (if enabled)
+        multi_queries: List of generated multi-queries (if enabled)
+        all_queries: List of all queries to be used for retrieval
+        expansion_time: Time taken for query expansion
+    """
+    model_config = ConfigDict(strict=True)
+    
+    original_query: str = Field(..., description="Original user query")
+    hyde_query: Optional[str] = Field(None, description="HyDE query")
+    multi_queries: List[str] = Field(default_factory=list, description="Multi-queries")
+    all_queries: List[str] = Field(..., description="All queries for retrieval")
+    expansion_time: float = Field(..., description="Expansion time in seconds")
+
+
 class HealthCheck(BaseModel):
     """
     Health check response model.
