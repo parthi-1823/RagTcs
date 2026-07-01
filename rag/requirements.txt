@@ -1,0 +1,29 @@
+# Advanced RAG Hybrid Search & QA Pipeline
+# Production-ready dependencies
+
+# Core dependencies
+faiss-cpu>=1.7.4
+numpy>=1.24.0
+rank-bm25>=0.2.2
+cohere>=4.0.0
+openai>=1.0.0
+pydantic>=2.0.0
+pydantic-settings>=2.0.0
+
+# Async and utilities
+asyncio>=3.4.3
+python-dotenv>=1.0.0
+tenacity>=8.2.0
+
+# Testing
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+
+# Optional: For better tokenization
+# nltk>=3.8.0
+# spacy>=3.7.0
+
+# Optional: For monitoring and observability
+# prometheus-client>=0.17.0
+# opentelemetry-api>=1.20.0
+# opentelemetry-sdk>=1.20.0
